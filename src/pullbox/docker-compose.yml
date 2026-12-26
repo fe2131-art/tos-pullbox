@@ -1,0 +1,220 @@
+# ============================================================
+# Pullbox 1.3.0 for TOS 7 (#1089)
+# - Upstream: https://github.com/pullboxapp/pullbox
+#   (GPL-3.0, see upstream-LICENSE.txt; GitHub repo license
+#   field says GPL-3.0, LICENSE text itself settles it:
+#   35,149 B, sha256
+#   3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986,
+#   the canonical GPL-3.0 text. README and image labels say
+#   GPL-3.0-or-later. No carve-out, no commercial licence.)
+#   Image definition is the upstream repo itself
+#   (docker/Dockerfile, built by
+#   .github/workflows/docker-release.yml for linux/amd64,
+#   linux/arm64; push to docker.io/pullbox/pullbox AND
+#   ghcr.io/pullboxapp/pullbox with a per-arch digest check
+#   in both registries -- this is the official image, not a
+#   third-party mirror. The repo has git tag v1.3.0 and a
+#   GitHub release Pullbox v1.3.0, published 2026-09-16.)
+# - Image: pullbox/pullbox:1.3.0 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-26:
+#   amd64 106,351,133 B
+#   sha256:456a0a550be5d32f5f36f33b885a320c4c83e8021ada962118f416ef9d9ec7ef,
+#   arm64 104,287,095 B
+#   sha256:056624eaeed1fe2cdc208e140d69862068ebee4b2af31bc5beb80b4ee086f410;
+#   manifest index sha256:c3c920f097dac2f229b6215f94c7eb2f33fdad889cfbf96b08cec53e0f09c4ac.
+#   The version tag 1.3.0 is pinned; latest is prohibited.
+#   The image config (both arches) says User 65532:65532,
+#   Entrypoint ["python", "-m", "pullbox.docker_entrypoint"],
+#   Cmd ["python", "-m", "pullbox"], ExposedPorts 8585/tcp,
+#   Volumes /data, HEALTHCHECK python -m
+#   pullbox.docker_healthcheck (interval 30s, timeout 10s,
+#   retries 3, no start period).
+# - License: GPL-3.0 (or-later per README / image labels).
+# - Single container, ONE published port: Web UI on 8585
+#   inside, 19703 on the NAS (the x-app-meta web port).
+#   Plain HTTP, no TLS. The server listens on 0.0.0.0:8585
+#   by default (config.py: bind_address 0.0.0.0, port 8585).
+# - Non-root: the image declares USER 65532:65532 (Docker
+#   Hardened Image runtime uid/gid; every shipped file and
+#   directory -- /opt/venv, /app, /data, /comics, /downloads,
+#   /imports -- is owned by 65532), so this package repeats
+#   user "65532:65532" (verify wants user: explicit). Do NOT
+#   use 1000:1000 here: the TOS uid-1000 convention does not
+#   apply to this image, and uid 1000 cannot read the
+#   65532-owned venv. No root_exemption is needed: the
+#   image default is already non-root, so V1 does not apply.
+# - The image has NO SHELL (Docker Hardened Image; labels
+#   say com.docker.dhi.shell=""). There is no /bin/sh, so
+#   the entrypoint wrapper below is `python -c`, NOT sh -c
+#   (flexget's sh -c shape cannot run here).
+# - D18 fallback (live dir): the stock entrypoint writes to
+#   /data unconditionally at startup (mkdirs /data/logs,
+#   /data/tmp, /data/backups; startup.log; alembic
+#   migrations into /data/pullbox.db; config.xml auto-
+#   generation). If the TOS review lab creates appdata
+#   root-owned, uid 65532 cannot write and the container
+#   dies before serving anything. The wrapper therefore
+#   probes writability of each mount with a touch probe
+#   and, for mounts that fail, redirects ONLY via the app's
+#   own environment variables (PULLBOX_DATA_DIR,
+#   PULLBOX_DB_URL, PULLBOX_LOGS_DIR, PULLBOX_TEMP_DIR,
+#   PULLBOX_BACKUP_DIR, PULLBOX_LIBRARY_ROOT,
+#   PULLBOX_COVERS_DIR) to /tmp/pullbox-live. No directory
+#   is copied (the cp -a mode trap of 2026-12-20 cannot
+#   fire); readable existing config.xml / pullbox.db are
+#   imported file-by-file with chmod 600 right after the
+#   copy. On a normal install the mounts are writable and
+#   the fallback never fires. This design differs from the
+#   Tile38 -2 / Pluton -2 / GOFF -3 live-dir fallbacks (env
+#   redirection instead of file copying, no shell script),
+#   but it is still Phase C's decision point in the boot
+#   check: if the fallback itself breaks startup, redesign
+#   before submitting.
+# - /downloads and /imports have no path env var (they are
+#   picked in the Web UI after setup), so the wrapper only
+#   probes them and warns; startup does not touch them.
+# - Auth (S4): first-run setup. There is NO default
+#   password: the first-run setup page creates the admin
+#   account (POST /api/v1/system/setup, bcrypt 12 rounds,
+#   24h sessions). The local-auth bypass is opt-in only
+#   (PULLBOX_LOCAL_ADDRESSES is unset here, so it is off).
+#   The .lang / Remarks disclose the first-run-setup shape.
+# - Telemetry (C8): usage statistics are consent-gated and
+#   off unless the user opts in (anonymous counts to
+#   api.pullbox.app). The startup update check (GET
+#   api.github.com latest release, no personal data) is ON
+#   by default upstream but is turned OFF in this package
+#   (PULLBOX_STARTUP_UPDATE_CHECK_ENABLED=false) so a
+#   review-lab start never depends on github.com being
+#   reachable. ComicVine (comicvine.gamespot.com) is used
+#   only with the user's own API key. Indexers (Newznab /
+#   Torznab / Prowlarr / Jackett) and download clients
+#   (SABnzbd / NZBGet / qBittorrent / Transmission /
+#   Deluge) connect only when configured in the UI.
+# - Healthcheck: the image ships one (python -m
+#   pullbox.docker_healthcheck, GET /ping on 127.0.0.1:
+#   PULLBOX_PORT, interval 30s, timeout 10s, retries 3,
+#   no start period), and the compose repeats the identical
+#   probe so verify sees a real healthcheck key with a
+#   real probe. Not a --version probe. The compose adds a
+#   60s start-period because the first start runs alembic
+#   migrations; the boot check measures the real first-
+#   start time and the start-period is adjusted here
+#   (compose-side override) if 60s proves wrong.
+# - HOME: the image config sets no HOME env var, and uid
+#   65532 has no home directory in the image. Python /
+#   alembic / uvicorn are not expected to need HOME, but
+#   that is UNMEASURED: boot-check Phase D runs with HOME
+#   unset (close to the TOS default) and, if startup fails
+#   there, the fix is to add HOME=/tmp to the environment
+#   below (writable; /data cannot be used because D18 may
+#   make it unwritable).
+# - read_only is NOT set (not a TOS package requirement;
+#   the app writes its state to /data by design).
+# - Volumes: four mounts, all under the TOS appdata tree.
+#   /data holds the SQLite DB, config.xml (auto-generated,
+#   contains the app secret -- keep it durable and backed
+#   up), logs, backups and temp files. /comics is the
+#   library root (covers under /comics/.covers).
+#   /downloads is the completed-downloads share and
+#   /imports the manual import / drop folder (including
+#   Mylar3 database import, optional).
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: pullbox/pullbox:1.3.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "65532:65532"
+    # Startup update check OFF in this package (upstream
+    # default is on): a review-lab start must not depend
+    # on github.com being reachable. The user can re-enable
+    # it in the Web UI settings.
+    environment:
+      - TZ=UTC
+      - PULLBOX_DB_URL=sqlite+aiosqlite:////data/pullbox.db
+      - PULLBOX_SQLITE_JOURNAL_MODE=WAL
+      - PULLBOX_LIBRARY_ROOT=/comics
+      - PULLBOX_COVERS_DIR=/comics/.covers
+      - PULLBOX_STARTUP_UPDATE_CHECK_ENABLED=false
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+      - /Volume1/DockerAppData/__APP_ID__/comics:/comics
+      - /Volume1/DockerAppData/__APP_ID__/downloads:/downloads
+      - /Volume1/DockerAppData/__APP_ID__/imports:/imports
+    ports:
+      - "19703:8585"
+    # Wrapper entrypoint (python -c: the image is shell-less,
+    # so sh -c cannot run). It (1) touch-probes writability
+    # of /data, /comics, /downloads and /imports, (2) when a
+    # mount is not writable, redirects it via the app's own
+    # env vars to a live dir under /tmp (D18; data in the
+    # live dir does not survive a container recreation),
+    # importing readable existing config.xml / pullbox.db
+    # file-by-file with chmod 600 right after the copy,
+    # (3) warns about unwritable /downloads and /imports
+    # (no path env var exists for them; startup does not
+    # touch them), then (4) execs the stock entrypoint
+    # module so PID 1 and signal forwarding stay with it.
+    entrypoint:
+      - python
+      - -c
+      - |
+        # WRAPPER-BEGIN
+        import os, shutil, sys
+        LIVE = "/tmp/pullbox-live"
+        def _writable(d):
+            try:
+                p = os.path.join(d, ".pullbox-write-probe")
+                with open(p, "w") as f:
+                    f.write("x")
+                os.unlink(p)
+                return True
+            except OSError:
+                return False
+        def _import_file(src, dst):
+            try:
+                if os.path.isfile(src) and not os.path.exists(dst):
+                    shutil.copyfile(src, dst)
+                    os.chmod(dst, 0o600)
+            except OSError as exc:
+                print(f"[pullbox-wrapper] WARNING: could not import {src}: {exc}", flush=True)
+        if not _writable("/data"):
+            print("[pullbox-wrapper] WARNING: /data is not writable (TOS appdata root-owned?); using live dir /tmp/pullbox-live -- settings will not survive a container recreation", flush=True)
+            for sub in ("data/logs", "data/tmp", "data/backups", "comics", "comics/.covers"):
+                os.makedirs(os.path.join(LIVE, sub), exist_ok=True)
+            _import_file("/data/config.xml", LIVE + "/data/config.xml")
+            _import_file("/data/pullbox.db", LIVE + "/data/pullbox.db")
+            os.environ["PULLBOX_DATA_DIR"] = LIVE + "/data"
+            os.environ["PULLBOX_DB_URL"] = "sqlite+aiosqlite:///" + LIVE + "/data/pullbox.db"
+            os.environ["PULLBOX_LOGS_DIR"] = LIVE + "/data/logs"
+            os.environ["PULLBOX_TEMP_DIR"] = LIVE + "/data/tmp"
+            os.environ["PULLBOX_BACKUP_DIR"] = LIVE + "/data/backups"
+            os.environ["PULLBOX_LIBRARY_ROOT"] = LIVE + "/comics"
+            os.environ["PULLBOX_COVERS_DIR"] = LIVE + "/comics/.covers"
+        else:
+            if not _writable("/comics"):
+                print("[pullbox-wrapper] WARNING: /comics is not writable; using live dir /tmp/pullbox-live/comics -- library files will not survive a container recreation", flush=True)
+                os.makedirs(LIVE + "/comics/.covers", exist_ok=True)
+                os.environ["PULLBOX_LIBRARY_ROOT"] = LIVE + "/comics"
+                os.environ["PULLBOX_COVERS_DIR"] = LIVE + "/comics/.covers"
+        for _d in ("/downloads", "/imports"):
+            if not _writable(_d):
+                print(f"[pullbox-wrapper] WARNING: {_d} is not writable; downloads/imports using it will fail until the mount is writable", flush=True)
+        os.execv(sys.executable, [sys.executable, "-m", "pullbox.docker_entrypoint"] + sys.argv[1:])
+        # WRAPPER-END
+    # Healthcheck: identical to the image's own probe
+    # (python -m pullbox.docker_healthcheck, GET /ping).
+    healthcheck:
+      test: ["CMD", "python", "-m", "pullbox.docker_healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19703
+    protocol: http
